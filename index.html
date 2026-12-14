@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Te amo mi tontito</title>
+<meta name="claude:search" content="Ramo de flores hecho íntegramente con caracteres ASCII en un canvas negro. Lirios, claveles, margaritas, rosas y gardenias se construyen y se abren poco a poco. Al final aparece un mensaje en ruso con letra serif. Se parece a las animaciones de ramos de arte ASCII.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;1,500&display=swap">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:#050505;overflow:hidden}
+main{height:100%;display:flex;flex-direction:column}
+#wrap{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#msg{margin:0;padding:.6rem 1.4rem 1.6rem;text-align:center;text-wrap:balance;max-width:44rem;align-self:center;
+ font:italic 500 clamp(1.15rem,3.2vw,1.8rem)/1.45 'Cormorant Garamond',Georgia,'Times New Roman',serif;
+ color:#f4e8d0;text-shadow:0 0 18px rgba(255,225,180,.35);opacity:0;transform:translateY(12px);letter-spacing:-.01em;
+ transition:opacity 4.5s ease,transform 4.5s ease,letter-spacing 6s ease}
+#msg.show{opacity:1;transform:none;letter-spacing:.02em}
+#intro{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.6rem;transition:opacity 1.2s ease;z-index:2}
+#intro.hide{opacity:0;pointer-events:none}
+#intro p{margin:0;color:#e9dcc2;font:italic 500 1.5rem 'Cormorant Garamond',Georgia,serif;letter-spacing:.1em}
+button{background:rgba(5,5,5,.6);color:#f4e8d0;border:1px solid rgba(244,232,208,.5);padding:.7rem 2rem;border-radius:2rem;
+ font:500 1.2rem 'Cormorant Garamond',Georgia,serif;letter-spacing:.12em;cursor:pointer;transition:background .4s,box-shadow .4s}
+button:hover{background:rgba(244,232,208,.12);box-shadow:0 0 22px rgba(244,232,208,.25)}
+#again{position:fixed;right:1rem;bottom:calc(1rem + env(safe-area-inset-bottom,0px));padding:.4rem 1rem;font-size:.95rem;opacity:0;pointer-events:none;transition:opacity 2s}
+#again.on{opacity:.75;pointer-events:auto}
+</style>
+</head>
+<body>
+<main>
+ <div id="wrap"><canvas id="c"></canvas></div>
+ <p id="msg" lang="ru">Ты, это всегда был ты, мой любимый, Карев, я люблю тебя и всегда буду любить тебя</p>
+</main>
+<div id="intro"><p>Para ti, con mucho cariño, mi Kav</p><button id="go">Abrir</button></div>
+<button id="again">↻ Ver de nuevo</button>
+<script>
+/* ===== Utilidades ===== */
+const $=id=>document.getElementById(id), TAU=Math.PI*2;
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x, ease=x=>x*x*(3-2*x), mod=(a,n)=>((a%n)+n)%n;
+const hash=(x,y)=>{const s=Math.sin(x*12.9898+y*78.233)*43758.5453;return s-Math.floor(s)};
+const hsl=(h,s,l)=>`hsl(${h|0},${s|0}%,${Math.round(l/4)*4}%)`;
+const RAMP=" .,:;-~=+*xX#%@";            // de menos a más densidad
+const cv=$('c'),ctx=cv.getContext('2d'),wrap=$('wrap');
+let W,H,dpr,pu,ox,oy,cw,ch,cols,rows,cell,cellCol;
+
+/* Espacio de diseño: 100 x 106 unidades cuadradas, centrado. Cada celda de caracteres
+   se convierte a ese espacio, así las proporciones no se deforman en ninguna pantalla. */
+function resize(){
+  const b=wrap.getBoundingClientRect();dpr=Math.min(devicePixelRatio||1,2);W=b.width;H=b.height;
+  cv.width=W*dpr;cv.height=H*dpr;
+  pu=Math.min(W/100,H/106);ox=(W-100*pu)/2;oy=(H-106*pu)/2;
+  cw=pu/(W<700?0.75:1.1);ch=cw*1.75;cols=Math.ceil(W/cw);rows=Math.ceil(H/ch);
+  cell=new Array(cols*rows).fill(null);cellCol=new Array(cols*rows);
+}
+new ResizeObserver(resize).observe(wrap);
+
+const put=(c,r,s,col)=>{if(c<0||r<0||c>=cols||r>=rows)return;const k=r*cols+c;cell[k]=s;cellCol[k]=col};
+const plot=(X,Y,s,col)=>put(Math.floor((X*pu+ox)/cw),Math.floor((Y*pu+oy)/ch),s,col);
+// carácter según la dirección de un trazo (y hacia abajo)
+const dirChar=p=>{const m=mod(p,Math.PI);return (m<.39||m>2.75)?'-':Math.abs(m-1.57)<.39?'|':m<1.57?'\\':'/'};
+
+/* ===== Flores: cada especie tiene su propia geometría =====
+   Cada función recibe (r,th) polares respecto al centro, apertura o (0.1 capullo → 1 abierta)
+   y devuelve intensidad 0..1 (o -1 si no hay pétalo). Fija H_,S_,L_ (color) y CH (carácter opcional). */
+let H_,S_,L_,CH;
+
+// LIRIO: estrella de 6 pétalos largos y estrechos (huecos negros entre ellos), contorno magenta,
+// nervio central claro, garganta blanca y 6 estambres con anteras naranjas
+function lily(r,th,o,R,f){
+  const L=R*(0.2+0.8*o),sec=TAU/6,a=th-f.rot-(1-o)*1.2*(r/Math.max(L,1)),d=mod(a+sec/2,sec)-sec/2,u=r/L;
+  const sd=Math.abs(sec/2-Math.abs(d))*r,sl=.62*L*clamp((o-.35)/.4);
+  if(sl>0&&r<sl&&r>R*.05&&sd<.45){if(r>sl*.8){H_=24;S_=100;L_=55;CH='@'}else{H_=60;S_=60;L_=75;CH='|'}return 1}
+  if(u>1)return -1;
+  const w=R*.13*(.5+.5*o)*Math.pow(Math.sin(Math.PI*Math.pow(u,.6)),.55)+.4,q=Math.abs(d)*r;
+  if(q>w)return -1;
+  const e=q/w;H_=325;S_=85;
+  if(e>.68){CH='#';L_=44;return 1}
+  if(e<.18){CH=':';L_=u<.3?95:72;return 1}
+  if(u<.3){S_=15;L_=94;CH='.';return 1}
+  const sp=Math.sin(r*3+a*40)>.72;CH=sp?'*':'.';L_=sp?36:66;return 1;
+}
+// CLAVEL: disco esponjoso de borde muy dentado; crestas '8', valles oscuros '.', coral/escarlata
+function carn(r,th,o,R,f){
+  const u0=.2+.8*o,a=th+f.rot+(1-o)*2.2*Math.max(0,1-r/(R*u0));
+  const Rb=R*u0*(1+.16*Math.sin(16*a+f.ph)+.1*Math.sin(27*a+1.3)+.06*Math.sin(41*a));
+  if(r>Rb)return -1;
+  const u=r/Rb,fr=Math.sin((u*8+1.2*Math.sin(a*11+u*5))*Math.PI);H_=10;S_=90;
+  if(u>.9){CH='%';L_=66}else if(fr>.7){CH='8';L_=60}else if(fr<-.4){CH='.';L_=28}else{CH='&';L_=44+10*u}
+  return 1;
+}
+// MARGARITA: 18 pétalos finos radiales que se abren girando, centro amarillo circular
+function daisy(r,th,o,R,f){
+  const sec=TAU/14,rc=R*.27*(.6+.4*o);
+  if(r<rc){const h=hash(Math.floor(r*2),Math.floor(th*3));H_=48;S_=100;L_=52+16*h;CH=h>.6?'@':h>.3?'%':':';return .8}
+  if(r<rc*1.3){H_=28;S_=90;L_=40;CH='#';return .9}
+  const Lp=R*(.3+.7*o);if(r>Lp)return -1;
+  const a=th-f.rot-(1-o)*1.7*(r/R),d=mod(a+sec/2,sec)-sec/2,u=clamp((r-rc)/(Lp-rc));
+  if(Math.abs(d)*r>.35+.6*Math.sin(Math.PI*Math.pow(u,.6)))return -1;
+  CH=dirChar(th);H_=u>.85?335:55;S_=u>.85?30:10;L_=98-8*u;return .8;
+}
+// ROSA: contorno redondo y liso, espiral cerrada de pétalos enrollados en carmesí profundo
+function rose(r,th,o,R,f){
+  const u0=.22+.78*o,a=th+f.rot+(1-o)*3.2*Math.max(0,1-r/(R*u0));
+  const Rb=R*u0*(1+.05*Math.sin(5*a+f.ph));
+  if(r>Rb)return -1;
+  const u=r/Rb,p=u*3.2+a/TAU*2,fr=p-Math.floor(p);H_=355;S_=88;
+  if(u>.93){CH='#';L_=30}else if(u<.12){CH='@';L_=16}else if(fr<.2){CH='@';L_=54}else if(fr<.5){CH='%';L_=34}else{CH='.';L_=20}
+  return 1;
+}
+// GARDENIA: pétalos blancos gruesos y elípticos, superpuestos en tres capas
+const GL=[{n:6,off:0,len:1,c:.52,A:.5,B:.44},{n:5,off:.5,len:.74,c:.45,A:.5,B:.5},{n:3,off:.2,len:.42,c:.4,A:.5,B:.55}];
+function gard(r,th,o,R,f){
+  let found=-1,fe=0,fx=0;
+  GL.forEach((y,li)=>{const Lc=R*y.len*(.3+.7*o);
+    for(let k=0;k<y.n;k++){const p=f.rot+(k+y.off)*TAU/y.n+(1-o)*.6*li,
+      x=r*Math.cos(th-p),yy=r*Math.sin(th-p),A=y.A*Lc,B=y.B*Lc,cx=y.c*Lc,e=((x-cx)/A)**2+(yy/B)**2;
+      if(e<1){found=li;fe=e;fx=(x-cx)/A}}});
+  if(found<0)return -1;
+  H_=45;S_=22-6*found;L_=95-5*found;let i=.7+.2*(1-fe)+.1*fx;
+  if(fe>.78){i=.28;L_=52} // sombra entre pétalos
+  return i;
+}
+// Cada especie usa su propia escala de caracteres para que la textura también las distinga
+const RP={L:' .:-=+*#',C:' .:;%&8@',R:' .:;)(O@',G:' .oO0#%@',D:' .:-=+*#'},FN={L:lily,C:carn,D:daisy,R:rose,G:gard},DUR={L:3.6,D:2.6,R:4.2,C:3.2,G:3.8};
+
+function drawFlower(f,o){
+  const rad=f.R*1.2+1,c0=Math.max(0,Math.floor(((f.cx-rad)*pu+ox)/cw)),c1=Math.min(cols-1,Math.ceil(((f.cx+rad)*pu+ox)/cw));
+  const r0=Math.max(0,Math.floor(((f.cy-rad)*pu+oy)/ch)),r1=Math.min(rows-1,Math.ceil(((f.cy+rad)*pu+oy)/ch));
+  for(let rw=r0;rw<=r1;rw++)for(let c=c0;c<=c1;c++){
+    const dx=(c*cw+cw/2-ox)/pu-f.cx,dy=(rw*ch+ch/2-oy)/pu-f.cy,r=Math.hypot(dx,dy);if(r>rad)continue;
+    CH=null;const i=FN[f.k](r,Math.atan2(dy,dx),o,f.R,f);if(i<0)continue;
+    if(o<.5){const g=clamp((.5-o)/.14);if(g>.5)H_=125;S_+=(45-S_)*g;L_+=(L_*.55+6-L_)*g} // capullo verde
+    {const rp=RP[f.k];put(c,rw,CH||rp[Math.min(rp.length-1,Math.floor(clamp(i)*rp.length))],hsl(H_,S_,L_))}
+  }
+}
+
+/* ===== Composición del ramo (de atrás hacia delante) ===== */
+const SP=[['D',50,9,8.5],['D',20,26,9],['D',80,25,9],['L',27,36,16],['L',73,36,16],['R',50,26,12.5],['C',14,56,11.5],['C',86,57,11.5],
+ ['G',37,55,13],['G',63,56,13],['C',50,50,11],['R',30,74,11],['R',70,75,11],['L',50,69,13]];
+const items=SP.map(([k,x,y,R],i)=>({k,x,y,R,cx:x,cy:y,ph:i*1.7,rot:i*.9,os:4.3+((i*7)%17)*.22}));
+const FILL=[[5,62],[95,63],[15,42],[85,43],[34,17],[66,17]];
+const stems=[...FILL.map(([x,y],j)=>({f:null,tx:x,ty:y,x2:x,y2:y,bx:50+(x-50)*.1})),
+ ...items.map(f=>({f,x2:f.x,y2:f.y,bx:50+(f.x-50)*.12}))];
+stems.forEach((s,i)=>{s.t0=.5+i*.07;s.x0=s.bx;s.y0=100;s.ph=i*2.3;
+  const tx=s.f?s.f.x:s.tx,ty=s.f?s.f.y:s.ty;s.x1=50+(tx-50)*.35;s.y1=100-(100-ty)*.55;
+  s.leaves=s.f?[{u:.5,side:1,len:9},{u:.72,side:-1,len:8}]:[{u:.5,side:-1,len:8},{u:.98,side:0,len:15}]});
+const END=Math.max(...items.map(f=>f.os+DUR[f.k]))+.5;
+
+const qp=(s,u)=>{const a=1-u;return[a*a*s.x0+2*a*u*s.x1+u*u*s.x2,a*a*s.y0+2*a*u*s.y1+u*u*s.y2,
+  2*a*(s.x1-s.x0)+2*u*(s.x2-s.x1),2*a*(s.y1-s.y0)+2*u*(s.y2-s.y1)]};
+
+function drawStem(s,g){
+  for(let u=0;u<=g;u+=.008){const[x,y,tx,ty]=qp(s,u),m=Math.abs(tx/ty);
+    plot(x,y,m<.45?'|':tx/ty<0?'/':'\\',hsl(120+10*hash(u*50,s.ph),42,26+14*hash(u*90,s.ph)))}
+}
+// Hoja: elipse curvada rellena de caracteres, con nervio central
+function leaf(px,py,ang,len,wid,g,bend){
+  len*=g;if(len<1.2)return;const ca=Math.cos(ang),sa=Math.sin(ang),cu=cw/pu*.6,ds=cu/len;
+  for(let s=0;s<=1;s+=ds){const w=wid*g*Math.pow(Math.sin(Math.PI*s),.8)*(1-.3*s),lx=len*s,ly=bend*len*s*s;
+    for(let v=-w;v<=w;v+=cu){const a=Math.abs(v),X=px+ca*lx-sa*(ly+v),Y=py+sa*lx+ca*(ly+v);
+      plot(X,Y,a<cu*.8?';':a>w*.8?'+':(s*10|0)%2?':':'.',hsl(128,45,a<cu*.8?46:24+14*(1-a/w)))}}
+}
+// Papel de envoltura cónico con lazo rosado
+function cone(p){
+  const top=104-22*p;
+  for(let rw=Math.floor((80*pu+oy)/ch);rw<=Math.ceil((105*pu+oy)/ch);rw++)
+   for(let c=Math.floor((20*pu+ox)/cw);c<=Math.ceil((80*pu+ox)/cw);c++){
+    const X=(c*cw+cw/2-ox)/pu,Y=(rw*ch+ch/2-oy)/pu;if(Y<top||Y>104)continue;
+    const w=3.5+21*(104-Y)/22,dx=Math.abs(X-50);if(dx>w)continue;
+    if(Y>89&&Y<93&&p>.9){put(c,rw,dx<3.5?'@':'=',hsl(340,65,dx<3.5?64:58));continue}
+    put(c,rw,w-dx<1.3?'#':(c+rw)%2?':':'.',w-dx<1.3?hsl(338,40,48):hsl(35,25,32));
+  }
+}
+
+function build(T){
+  items.forEach(f=>{f.cx=f.x+Math.sin(T*.8+f.ph)*.9;f.cy=f.y+Math.cos(T*.6+f.ph)*.5}); // balanceo sutil
+  stems.forEach(s=>{s.x2=s.f?s.f.cx:s.tx;s.y2=s.f?s.f.cy+s.f.R*.15:s.ty;s.g=ease(clamp((T-s.t0)/2.6))});
+  stems.forEach(s=>s.g>0&&drawStem(s,s.g));
+  stems.forEach(s=>s.leaves.forEach(L=>{const lg=ease(clamp((s.g-L.u)/.25));if(lg<=0)return;
+    const[x,y,tx,ty]=qp(s,L.u),sw=Math.sin(T*.8+s.ph)*.06;
+    leaf(x,y,Math.atan2(ty,tx)+L.side*.85+sw,L.len,L.len*.28,lg,L.side*.25+(L.side?0:-.1))}));
+  cone(ease(clamp((T-.3)/1.8)));
+  items.forEach((f,i)=>{const s=stems[FILL.length+i],end=s.t0+2.6;if(T<end)return;
+    const op=ease(clamp((T-f.os)/DUR[f.k])),done=T>f.os+DUR[f.k];
+    let o=.1*ease(clamp((T-end)/.6))+.9*op;if(done)o=Math.min(1,o+.015*Math.sin(T*1.1+f.ph));
+    if(o>.02)drawFlower(f,Math.max(.05,o));});
+}
+
+/* ===== Estrellas, bucle y control ===== */
+const stars=Array.from({length:70},()=>({x:Math.random(),y:Math.random(),p:Math.random()*6,c:'.+*·'[Math.random()*4|0]}));
+let running=false,t0=0,last=0,shown=false;
+function frame(now){
+  requestAnimationFrame(frame);if(now-last<28)return;last=now;           // ~30 fps: ligero en Android
+  ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+  ctx.font=`bold ${cw/.6}px "Courier New",monospace`;ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle='#fff6df';
+  stars.forEach(s=>{ctx.globalAlpha=.15+.45*(.5+.5*Math.sin(now/700+s.p));ctx.fillText(s.c,s.x*W,s.y*H)});
+  ctx.globalAlpha=1;
+  if(!running)return;
+  const T=(now-t0)/1000;cell.fill(null);build(T);
+  const bk=new Map();
+  for(let k=0;k<cell.length;k++)if(cell[k]!==null){const c=cellCol[k];(bk.get(c)||bk.set(c,[]).get(c)).push(k)}
+  bk.forEach((list,col)=>{ctx.fillStyle=col;for(const k of list)ctx.fillText(cell[k],(k%cols)*cw+cw/2,((k/cols)|0)*ch+ch/2)});
+  if(T>END&&!shown){shown=true;$('msg').classList.add('show');$('again').classList.add('on')}
+}
+function start(){running=true;shown=false;t0=performance.now();$('msg').classList.remove('show');$('again').classList.remove('on')}
+$('go').onclick=()=>{$('intro').classList.add('hide');start()};
+$('again').onclick=start;
+resize();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
